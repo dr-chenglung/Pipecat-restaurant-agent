@@ -31,3 +31,6 @@ server/data/*.db-journal
 
 # ---- Claude Code 開發過程筆記(個人用,不上傳) ----
 docs/superpowers/
+
+# ---- start.bat 記錄的服務視窗 PID ----
+.run/
