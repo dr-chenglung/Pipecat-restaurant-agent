@@ -26,17 +26,10 @@ from datetime import date
 from pathlib import Path
 
 from dotenv import load_dotenv
+from google.genai.types import StartSensitivity
 from loguru import logger
-from PIL import Image
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import (
-    BotStartedSpeakingFrame,
-    BotStoppedSpeakingFrame,
-    Frame,
-    LLMRunFrame,
-    OutputImageRawFrame,
-    SpriteFrame,
-)
+from pipecat.frames.frames import LLMRunFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -44,10 +37,11 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
 )
-from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.processors.frameworks.rtvi import RTVIObserverParams
+from pipecat.processors.frameworks.rtvi.observer import RTVIFunctionCallReportLevel
 from pipecat.runner.types import RunnerArguments, SmallWebRTCRunnerArguments
 from pipecat.runner.utils import create_transport
-from pipecat.services.google.gemini_live.llm import GeminiLiveLLMService
+from pipecat.services.google.gemini_live.llm import GeminiLiveLLMService, GeminiVADParams
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transports.base_transport import BaseTransport, TransportParams
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
@@ -66,31 +60,8 @@ transport_params = {
     "webrtc": lambda: TransportParams(
         audio_in_enabled=True,
         audio_out_enabled=True,
-        video_out_enabled=True,
-        video_out_width=1024,
-        video_out_height=576,
     ),
 }
-
-sprites = []
-script_dir = os.path.dirname(__file__)
-
-# Load sequential animation frames
-for i in range(1, 26):
-    # Build the full path to the image file
-    full_path = os.path.join(script_dir, f"assets/agent0{i}.png")
-    # Get the filename without the extension to use as the dictionary key
-    # Open the image and convert it to bytes
-    with Image.open(full_path) as img:
-        sprites.append(OutputImageRawFrame(image=img.tobytes(), size=img.size, format=img.format))
-
-# Create a smooth animation by adding reversed frames
-flipped = sprites[::-1]
-sprites.extend(flipped)
-
-# Define static and animated states
-quiet_frame = sprites[0]  # Static frame for when bot is listening
-talking_frame = SpriteFrame(images=sprites)  # Animation sequence for when bot is talking
 
 PROMPT_PATH = Path(__file__).parent / "prompts" / "system_prompt.md"
 
@@ -184,37 +155,26 @@ async def cancel_booking(params: FunctionCallParams, booking_id: int):
     await params.result_callback(result)
 
 
-class TalkingAnimation(FrameProcessor):
-    """Manages the bot's visual animation states.
+def build_gemini_vad_params() -> GeminiVADParams:
+    """降低 Gemini 判斷「客人開始說話」的靈敏度。
 
-    Switches between static (listening) and animated (talking) states based on
-    the bot's current speaking status.
+    開喇叭時,小悅的聲音會從喇叭回到麥克風。瀏覽器的回音消除會留下一點殘音,
+    Gemini 預設的高靈敏度會把殘音當成客人插話,讓小悅一直被自己打斷、重新打招呼。
+    設成 LOW 後,較小的殘音不會觸發插話,客人正常說話仍然可以打斷小悅。
     """
+    return GeminiVADParams(start_sensitivity=StartSensitivity.START_SENSITIVITY_LOW)
 
-    def __init__(self):
-        super().__init__()
-        self._is_talking = False
 
-    async def process_frame(self, frame: Frame, direction: FrameDirection):
-        """Process incoming frames and update animation state.
+def build_rtvi_observer_params() -> RTVIObserverParams:
+    """讓前端收到完整的工具呼叫事件(工具名稱、參數、回傳結果)。
 
-        Args:
-            frame: The incoming frame to process
-            direction: The direction of frame flow in the pipeline
-        """
-        await super().process_frame(frame, direction)
-
-        # Switch to talking animation when bot starts speaking
-        if isinstance(frame, BotStartedSpeakingFrame):
-            if not self._is_talking:
-                await self.push_frame(talking_frame)
-                self._is_talking = True
-        # Return to static frame when bot stops speaking
-        elif isinstance(frame, BotStoppedSpeakingFrame):
-            await self.push_frame(quiet_frame)
-            self._is_talking = False
-
-        await self.push_frame(frame, direction)
+    Pipecat 預設是 NONE:只送出 tool_call_id,不透露工具名稱與內容,這是為了安全。
+    這個專案是教學展示頁,要讓學生看到模型呼叫了哪個工具,所以開到 FULL。
+    正式產品請只對不含個資、不含機密的工具開放 FULL,其他維持 NONE 或 NAME。
+    """
+    return RTVIObserverParams(
+        function_call_report_level={"*": RTVIFunctionCallReportLevel.FULL},
+    )
 
 
 async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
@@ -223,7 +183,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     Sets up and runs the bot pipeline including:
     - Gemini Live model integration
     - Voice activity detection
-    - Animation processing
+    - 工具呼叫事件回報(讓前端顯示 AI 工具呼叫紀錄)
     - RTVI event handling
     """
 
@@ -238,6 +198,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
             model=os.getenv("GEMINI_LIVE_MODEL", "models/gemini-3.1-flash-live-preview"),
             system_instruction=build_system_instruction(),
             voice=os.getenv("GEMINI_LIVE_VOICE", "Kore"),  # Aoede, Charon, Fenrir, Kore, Puck
+            vad=build_gemini_vad_params(),
         ),
     )
 
@@ -259,15 +220,12 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         ),
     )
 
-    ta = TalkingAnimation()
-
     # Pipeline - assembled from reusable components
     pipeline = Pipeline(
         [
             transport.input(),
             user_aggregator,
             llm,
-            ta,
             transport.output(),
             assistant_aggregator,
         ]
@@ -280,10 +238,8 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
             enable_usage_metrics=True,
         ),
         idle_timeout_secs=runner_args.pipeline_idle_timeout_secs,
+        rtvi_observer_params=build_rtvi_observer_params(),
     )
-
-    # Queue initial static frame so video starts immediately
-    await worker.queue_frame(quiet_frame)
 
     @worker.rtvi.event_handler("on_client_ready")
     async def on_client_ready(rtvi):

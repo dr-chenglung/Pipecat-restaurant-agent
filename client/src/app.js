@@ -5,16 +5,29 @@ import {
   TRANSPORT_CONFIG,
   createTransport,
 } from './config';
+import { createToolCallLog, STATUS_LABELS } from './toolCallLog.js';
+
+// 通話狀態 → 畫面文字(圓形指示的動畫由 style.css 依 data-state 決定)
+const STATE_TEXT = {
+  idle: '尚未撥打',
+  connecting: '接通中…',
+  listening: '聆聽中',
+  'user-speaking': '您正在說話',
+  'bot-speaking': '小悅說話中',
+  error: '連線錯誤',
+};
 
 class VoiceChatClient {
   constructor() {
     this.client = null;
     this.transportType = DEFAULT_TRANSPORT;
     this.isConnected = false;
+    this.toolLog = createToolCallLog();
 
     this.setupDOM();
     this.setupEventListeners();
-    this.addEvent('initialized', 'Client initialized');
+    this.setStatus('idle');
+    this.renderToolLog();
   }
 
   setupDOM() {
@@ -23,21 +36,16 @@ class VoiceChatClient {
     this.micBtn = document.getElementById('mic-btn');
     this.micStatus = document.getElementById('mic-status');
     this.conversationLog = document.getElementById('conversation-log');
-    this.eventsLog = document.getElementById('events-log');
-    this.botVideoContainer = document.getElementById('bot-video-container');
+    this.statusOrb = document.querySelector('#call-status .status-orb');
+    this.statusText = document.getElementById('status-text');
+    this.toolLogEl = document.getElementById('tool-log');
 
     // Populate transport selector with available transports
     this.transportSelect.innerHTML = '';
     AVAILABLE_TRANSPORTS.forEach((transport) => {
       const option = document.createElement('option');
       option.value = transport;
-      option.textContent =
-        transport.charAt(0).toUpperCase() + transport.slice(1);
-      if (transport === 'smallwebrtc') {
-        option.textContent = 'SmallWebRTC';
-      } else if (transport === 'daily') {
-        option.textContent = 'Daily';
-      }
+      option.textContent = transport === 'smallwebrtc' ? 'SmallWebRTC' : transport;
       this.transportSelect.appendChild(option);
     });
 
@@ -46,17 +54,12 @@ class VoiceChatClient {
       this.transportSelect.parentElement.style.display = 'none';
     }
 
-    // Add placeholder message
-    this.addConversationMessage(
-      '按「撥打訂位專線」並允許麥克風權限,小悅就會接聽',
-      'placeholder',
-    );
+    this.showConversationPlaceholder();
   }
 
   setupEventListeners() {
     this.transportSelect.addEventListener('change', (e) => {
       this.transportType = e.target.value;
-      this.addEvent('transport-changed', this.transportType);
     });
 
     this.connectBtn.addEventListener('click', () => {
@@ -77,30 +80,26 @@ class VoiceChatClient {
   }
 
   async connect() {
-    try {
-      this.addEvent('connecting', `Using ${this.transportType} transport`);
+    // 新的一通電話:清空上一通的紀錄
+    this.toolLog.clear();
+    this.renderToolLog();
+    this.conversationLog.innerHTML = '';
+    this.setStatus('connecting');
 
-      // Create transport using config
+    try {
       const transport = await createTransport(this.transportType);
 
-      // Create client
       this.client = new PipecatClient({
         transport,
         enableMic: true,
         enableCam: false,
         callbacks: {
-          onConnected: () => {
-            this.onConnected();
-          },
-          onDisconnected: () => {
-            this.onDisconnected();
-          },
-          onTransportStateChanged: (state) => {
-            this.addEvent('transport-state', state);
-          },
-          onBotReady: () => {
-            this.addEvent('bot-ready', 'Bot is ready to talk');
-          },
+          onConnected: () => this.onConnected(),
+          onDisconnected: () => this.onDisconnected(),
+          onBotStartedSpeaking: () => this.setStatus('bot-speaking'),
+          onBotStoppedSpeaking: () => this.setStatus('listening'),
+          onUserStartedSpeaking: () => this.setStatus('user-speaking'),
+          onUserStoppedSpeaking: () => this.setStatus('listening'),
           onUserTranscript: (data) => {
             if (data.final) {
               this.addConversationMessage(data.text, 'user');
@@ -109,21 +108,29 @@ class VoiceChatClient {
           onBotTranscript: (data) => {
             this.addConversationMessage(data.text, 'bot');
           },
+          // 模型決定呼叫工具(含參數)
+          onLLMFunctionCallInProgress: (data) => {
+            this.toolLog.start(data);
+            this.renderToolLog();
+          },
+          // 程式執行完工具(含結果)
+          onLLMFunctionCallStopped: (data) => {
+            this.toolLog.finish(data);
+            this.renderToolLog();
+          },
           onError: (error) => {
-            this.addEvent('error', error.message);
+            this.setStatus('error', error?.message ?? String(error));
           },
         },
       });
 
-      // Setup audio
       this.setupAudio();
 
-      // Start bot and connect using config
       const connectParams = TRANSPORT_CONFIG[this.transportType];
       await this.client.startBotAndConnect(connectParams);
     } catch (error) {
-      this.addEvent('error', error.message);
       console.error('Connection error:', error);
+      this.setStatus('error', error?.message ?? String(error));
     }
   }
 
@@ -135,67 +142,18 @@ class VoiceChatClient {
 
   setupAudio() {
     this.client.on(RTVIEvent.TrackStarted, (track, participant) => {
-      if (!participant?.local) {
-        if (track.kind === 'audio') {
-          this.addEvent('track-started', 'Bot audio track');
-          const audio = document.createElement('audio');
-          audio.autoplay = true;
-          audio.srcObject = new MediaStream([track]);
-          document.body.appendChild(audio);
-        } else if (track.kind === 'video') {
-          this.addEvent('track-started', 'Bot video track');
-          this.setupVideoTrack(track);
-        }
-      }
-    });
-
-    this.client.on(RTVIEvent.TrackStopped, (track, participant) => {
-      if (!participant?.local && track.kind === 'video') {
-        this.addEvent('track-stopped', 'Bot video track');
-        this.clearVideoTrack();
+      if (!participant?.local && track.kind === 'audio') {
+        const audio = document.createElement('audio');
+        audio.autoplay = true;
+        audio.srcObject = new MediaStream([track]);
+        document.body.appendChild(audio);
       }
     });
   }
 
-  /**
-   * Set up a video track for display
-   */
-  setupVideoTrack(track) {
-    // Check if we're already displaying this track
-    const existingVideo = this.botVideoContainer.querySelector('video');
-    if (existingVideo?.srcObject) {
-      const oldTrack = existingVideo.srcObject.getVideoTracks()[0];
-      if (oldTrack?.id === track.id) return;
-    }
-
-    // Clear placeholder and any existing video
-    this.botVideoContainer.innerHTML = '';
-
-    // Create video element
-    const videoEl = document.createElement('video');
-    videoEl.autoplay = true;
-    videoEl.playsInline = true;
-    videoEl.muted = true;
-
-    // Create a new MediaStream with the track and set it as the video source
-    videoEl.srcObject = new MediaStream([track]);
-    this.botVideoContainer.appendChild(videoEl);
-  }
-
-  /**
-   * Clear the video track and show placeholder
-   */
-  clearVideoTrack() {
-    const video = this.botVideoContainer.querySelector('video');
-    if (video?.srcObject) {
-      video.srcObject.getTracks().forEach((track) => track.stop());
-      video.srcObject = null;
-    }
-    this.botVideoContainer.innerHTML = `
-      <div class="video-placeholder">
-        <span>撥打訂位專線後,小悅會出現在這裡</span>
-      </div>
-    `;
+  setStatus(state, detail) {
+    this.statusOrb.dataset.state = state;
+    this.statusText.textContent = detail ? `${STATE_TEXT[state]}：${detail}` : STATE_TEXT[state];
   }
 
   onConnected() {
@@ -205,12 +163,7 @@ class VoiceChatClient {
     this.micBtn.disabled = false;
     this.transportSelect.disabled = true;
     this.updateMicButton(this.client.isMicEnabled);
-    this.addEvent('connected', 'Successfully connected to bot');
-
-    // Clear placeholder
-    if (this.conversationLog.querySelector('.placeholder')) {
-      this.conversationLog.innerHTML = '';
-    }
+    this.setStatus('listening');
   }
 
   onDisconnected() {
@@ -220,13 +173,24 @@ class VoiceChatClient {
     this.micBtn.disabled = true;
     this.transportSelect.disabled = false;
     this.updateMicButton(false);
-    this.clearVideoTrack();
-    this.addEvent('disconnected', 'Disconnected from bot');
+    // 掛斷時還沒回來的工具呼叫,標成「已中斷」
+    this.toolLog.abortPending();
+    this.renderToolLog();
+    if (this.statusOrb.dataset.state !== 'error') {
+      this.setStatus('idle');
+    }
   }
 
   updateMicButton(enabled) {
     this.micStatus.textContent = enabled ? '麥克風開啟' : '麥克風關閉';
     this.micBtn.style.backgroundColor = enabled ? '#d97706' : '#2a1f18';
+  }
+
+  showConversationPlaceholder() {
+    this.addConversationMessage(
+      '按「撥打訂位專線」並允許麥克風權限,小悅就會接聽',
+      'placeholder',
+    );
   }
 
   addConversationMessage(text, role) {
@@ -251,30 +215,59 @@ class VoiceChatClient {
     this.conversationLog.scrollTop = this.conversationLog.scrollHeight;
   }
 
-  addEvent(eventName, data) {
-    const eventDiv = document.createElement('div');
-    eventDiv.className = 'event-entry';
+  // 重畫整個工具呼叫紀錄;內容一律用 textContent 寫入,不用 innerHTML
+  renderToolLog() {
+    const entries = this.toolLog.entries();
+    this.toolLogEl.replaceChildren();
 
-    const timestamp = new Date().toLocaleTimeString();
-    const timestampSpan = document.createElement('span');
-    timestampSpan.className = 'timestamp';
-    timestampSpan.textContent = timestamp;
+    if (entries.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'tool-empty';
+      empty.textContent = '小悅還沒有呼叫任何工具';
+      this.toolLogEl.appendChild(empty);
+      return;
+    }
 
-    const nameSpan = document.createElement('span');
-    nameSpan.className = 'event-name';
-    nameSpan.textContent = eventName;
+    for (const entry of entries) {
+      const box = document.createElement('div');
+      box.className = 'tool-entry';
 
-    const dataSpan = document.createElement('span');
-    dataSpan.className = 'event-data';
-    dataSpan.textContent =
-      typeof data === 'string' ? data : JSON.stringify(data);
+      const head = document.createElement('div');
+      head.className = 'tool-entry-head';
+      const name = document.createElement('span');
+      name.className = 'tool-name';
+      name.textContent = entry.name;
+      const status = document.createElement('span');
+      status.className = `tool-status ${entry.status}`;
+      status.textContent = STATUS_LABELS[entry.status];
+      head.append(name, status);
 
-    eventDiv.appendChild(timestampSpan);
-    eventDiv.appendChild(nameSpan);
-    eventDiv.appendChild(dataSpan);
+      const io = document.createElement('div');
+      io.className = 'tool-io';
+      io.append(
+        this.makeIoBlock('模型給的參數', entry.args),
+        this.makeIoBlock('程式回傳的結果', entry.result),
+      );
 
-    this.eventsLog.appendChild(eventDiv);
-    this.eventsLog.scrollTop = this.eventsLog.scrollHeight;
+      box.append(head, io);
+      this.toolLogEl.appendChild(box);
+    }
+    this.toolLogEl.scrollTop = this.toolLogEl.scrollHeight;
+  }
+
+  makeIoBlock(label, value) {
+    const block = document.createElement('div');
+    const title = document.createElement('div');
+    title.className = 'tool-io-label';
+    title.textContent = label;
+    const pre = document.createElement('pre');
+    if (value === undefined) {
+      pre.textContent = '—';
+    } else {
+      pre.textContent = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+    }
+    block.append(title, pre);
+    return block;
   }
 }
 
