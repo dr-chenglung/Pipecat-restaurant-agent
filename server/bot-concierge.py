@@ -22,14 +22,20 @@ Run the bot using::
 
 import os
 import re
+import time
 from datetime import date
 from pathlib import Path
 
 from dotenv import load_dotenv
-from google.genai.types import StartSensitivity
 from loguru import logger
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import LLMRunFrame
+from pipecat.audio.vad.vad_analyzer import VADParams
+from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    Frame,
+    LLMRunFrame,
+)
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -46,6 +52,7 @@ from pipecat.services.llm_service import FunctionCallParams
 from pipecat.transports.base_transport import BaseTransport, TransportParams
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
+from pipecat.turns.user_mute import BaseUserMuteStrategy
 from pipecat.workers.runner import WorkerRunner
 
 import booking_db
@@ -156,13 +163,56 @@ async def cancel_booking(params: FunctionCallParams, booking_id: int):
 
 
 def build_gemini_vad_params() -> GeminiVADParams:
-    """降低 Gemini 判斷「客人開始說話」的靈敏度。
+    """關掉 Gemini 伺服器端的說話偵測,改由 Pipecat 在本機判斷。
 
-    開喇叭時,小悅的聲音會從喇叭回到麥克風。瀏覽器的回音消除會留下一點殘音,
-    Gemini 預設的高靈敏度會把殘音當成客人插話,讓小悅一直被自己打斷、重新打招呼。
-    設成 LOW 後,較小的殘音不會觸發插話,客人正常說話仍然可以打斷小悅。
+    Gemini 自己判斷「客人開始說話」時,常會吃掉句子開頭的一兩個字(例如「我姓王」)。
+    改由本機的 Silero VAD 判斷後,Pipecat 會把開頭的聲音先存起來,
+    送出「開始說話」之後再補送給 Gemini,句子就不會被切掉。
     """
-    return GeminiVADParams(start_sensitivity=StartSensitivity.START_SENSITIVITY_LOW)
+    return GeminiVADParams(disabled=True)
+
+
+def build_vad_analyzer() -> SileroVADAnalyzer:
+    """本機的說話偵測。stop_secs 比預設的 0.2 秒長,客人句中停頓時比較不會被當成講完。"""
+    return SileroVADAnalyzer(params=VADParams(stop_secs=0.5))
+
+
+class EchoGuardUserMuteStrategy(BaseUserMuteStrategy):
+    """小悅說話時,以及說完後的一小段時間,不收客人的聲音。
+
+    開喇叭時,小悅的聲音會從喇叭回到麥克風。瀏覽器的回音消除在音量大時扣不乾淨,
+    殘音會被當成客人插話,讓小悅一直被自己打斷。這段時間的聲音直接丟掉,
+    既不會觸發說話偵測,也不會送給 Gemini。
+    代價是客人不能在小悅說話時插話,要等她說完(訂位專線的回答都很短)。
+    tail_secs 涵蓋播放的延遲,避免最後一個字的回音漏進來。透過遠端桌面使用時,
+    聲音要先傳到遠端電腦播放再收回來,延遲較長,可以在 .env 設 ECHO_GUARD_TAIL_SECS 調長。
+    """
+
+    def __init__(self, tail_secs: float = 0.6, clock=time.monotonic, **kwargs):
+        super().__init__(**kwargs)
+        self.tail_secs = tail_secs
+        self._clock = clock
+        self._bot_speaking = False
+        self._muted_until = 0.0
+
+    async def process_frame(self, frame: Frame) -> bool:
+        await super().process_frame(frame)
+        if isinstance(frame, BotStartedSpeakingFrame):
+            self._bot_speaking = True
+        elif isinstance(frame, BotStoppedSpeakingFrame):
+            self._bot_speaking = False
+            self._muted_until = self._clock() + self.tail_secs
+        return self._bot_speaking or self._clock() < self._muted_until
+
+
+def build_user_mute_strategies() -> list[BaseUserMuteStrategy]:
+    """預設開啟回音防護;戴耳機時可在 .env 設 BARGE_IN=1,讓客人可以打斷小悅。
+
+    保護時間預設 0.6 秒;遠端桌面等播放延遲較長時,在 .env 設 ECHO_GUARD_TAIL_SECS(例如 1.5)。
+    """
+    if os.getenv("BARGE_IN") == "1":
+        return []
+    return [EchoGuardUserMuteStrategy(tail_secs=float(os.getenv("ECHO_GUARD_TAIL_SECS", "0.6")))]
 
 
 def build_rtvi_observer_params() -> RTVIObserverParams:
@@ -216,7 +266,8 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         context,
         realtime_service_mode=True,
         user_params=LLMUserAggregatorParams(
-            vad_analyzer=SileroVADAnalyzer(),
+            vad_analyzer=build_vad_analyzer(),
+            user_mute_strategies=build_user_mute_strategies(),
         ),
     )
 

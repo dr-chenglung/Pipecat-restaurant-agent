@@ -16,19 +16,23 @@ That project shows how to give the bot a role; this project shows how the bot ca
 
 ## Demo video
 
-[![Watch the demo video (3 min 20 s)](https://img.youtube.com/vi/zbwwdro6uKA/hqdefault.jpg)](https://youtu.be/zbwwdro6uKA)
+[![Watch the demo video (4 min 56 s)](https://img.youtube.com/vi/ALDh2QUa4hE/hqdefault.jpg)](https://youtu.be/ALDh2QUa4hE)
 
-The video (3 min 20 s) has two parts: a full booking call (about 1 minute), and then an English explanation
-of the architecture and the tools. In the video, the customer's voice is synthesized speech (edge-tts).
+The video (4 min 56 s) has two parts. The first part is a full booking call (about 1 min 40 s): the customer
+books a table and then changes it to five people. The "AI tool call log" at the bottom of the page shows each
+tool call as it happens, and at the end the booking appears in the staff dashboard. The second part is an English
+explanation: the architecture, who talks when (the echo guard), the five booking tools, and the system prompt.
+In the video, the customer's voice is synthesized speech (edge-tts).
 A copy of the video is also in this repository: [docs/demo/restaurant-agent-demo.mp4](docs/demo/restaurant-agent-demo.mp4).
 
 ## Screenshot
 
 ![The booking page with a full voice call, and the staff dashboard with the new booking](docs/images/system-screenshot.png)
 
-The top part is the booking page after a real call: Xiao Yue's lines and the customer's lines (「我」, "me")
-are shown in order, from the greeting to goodbye. The bottom part is the staff dashboard: booking #14,
-made by voice in this call, is highlighted. The customer's lines are written by Gemini's speech
+The top part is the booking page after a real call. On the right is the conversation. Below it is the
+"AI tool call log": each entry shows the tool the model called, the arguments the model gave, and the result
+the program returned (the last entry is `update_booking`, which changed the party size to 5). The bottom part
+is the staff dashboard: booking #16, made by voice in this call, is highlighted. The customer's lines are written by Gemini's speech
 recognition, so they may appear in Simplified Chinese.
 
 ## The problem and who it is for
@@ -78,7 +82,7 @@ Browser client (5173)  ←WebRTC→  bot server (7860, Pipecat + Gemini Live)
 Staff browser  ←HTTP→  admin server (7861, FastAPI /admin + /api/bookings)
 ```
 
-- **Browser client**: a Vite web page with the Pipecat JS client. It sends your voice and plays the bot's voice and video.
+- **Browser client**: a Vite web page with the Pipecat JS client. It sends your voice, plays the bot's voice, and shows the conversation and every tool call.
 - **Bot server**: Python + Pipecat. It passes the audio to Gemini Live and runs the tools.
 - **Gemini Live**: Google's speech-to-speech model. It listens, decides when to call a tool, and speaks the reply.
 - **Admin server**: a FastAPI page that shows all bookings.
@@ -87,10 +91,10 @@ Staff browser  ←HTTP→  admin server (7861, FastAPI /admin + /api/bookings)
 
 | Step | What happens | Model or service |
 |---|---|---|
-| Listen | The customer's voice goes to the server; the system finds when the customer starts and stops talking | WebRTC (SmallWebRTC), Silero VAD + Smart Turn |
-| Think | The model understands the request and calls a booking tool when it needs data | Gemini Live (`gemini-3.1-flash-live-preview`) + function calling |
+| Listen | The customer's voice goes to the server. The server itself finds when the customer starts and stops talking. While the assistant speaks, the microphone is ignored, so echo from the speaker cannot interrupt her | WebRTC (SmallWebRTC), Silero VAD + Smart Turn |
+| Think | The model understands the request and calls a booking tool when it needs data | Gemini Live (`gemini-3.8-live`) + function calling |
 | Speak | The model speaks the reply directly (no separate text-to-speech) | Gemini Live, voice `Kore` |
-| Screen | The page plays the voice, shows the conversation as text, and shows a talking character | Vite web page + Pipecat JS client |
+| Screen | The page plays the voice, shows the conversation as text, and shows every tool call live (tool name, arguments, result) | Vite web page + Pipecat JS client |
 
 ### Technologies and frameworks
 
@@ -112,6 +116,14 @@ customer before calling `create_booking`. The server puts today's date into the 
 so words like "tomorrow" and "next Friday" become the right date. Finally, `booking_db.py` checks every date, time,
 and party size; when something is wrong, the tool returns an error message that the assistant explains to the customer.
 
+Another hard part is **echo without headphones**. With a speaker, the assistant's voice comes back into the
+microphone, is taken as the customer talking, and the assistant keeps interrupting herself. Making Gemini's
+speech detection less sensitive reduced this, but it also cut off the first words of the customer's sentences.
+The final solution turns off Gemini's server-side detection. Pipecat finds the start and end of speech on our own
+computer with Silero VAD, and it keeps the audio from just before the speech starts, so no words are lost. An
+"echo guard" ignores the microphone while the assistant speaks and for 0.6 seconds after. The cost: the customer
+must wait until the assistant finishes. With headphones, set `BARGE_IN=1` in `server/.env` to allow interrupting again.
+
 ## Results
 
 - **What works well**: A full booking call (check, give name and phone, confirm, save) works in about one minute,
@@ -122,7 +134,7 @@ and party size; when something is wrong, the tool returns an error message that 
   - If the customer pauses in the middle of a sentence, the assistant may start to answer too early.
   - With the preview model, the assistant's voice sometimes became lower for a moment.
 - **What we would add next**: convert the customer's text to Traditional Chinese (for example with OpenCC),
-  test the newer `gemini-3.8-live` model, connect a real phone line (Pipecat supports Twilio and other telephone
+  allow safe interrupting with a speaker (for example with server-side echo cancellation), connect a real phone line (Pipecat supports Twilio and other telephone
   transports), and add a login to the staff dashboard.
 
 ## Requirements
@@ -170,9 +182,18 @@ To reset the data, stop the services and delete that file.
 
 The booking data layer has unit tests (capacity, full slots, changes, cancellations that free seats, and more):
 
+Other tests check the bot settings (full tool call reports to the page, local turn detection, the echo guard):
+
 ```powershell
 cd server
-uv run pytest
+uv run python -m pytest
+```
+
+The web page code that builds the tool call log also has tests:
+
+```powershell
+cd client
+npm test
 ```
 
 ## Things to try
@@ -196,8 +217,15 @@ uv run pytest
   GEMINI_LIVE_VOICE=Kore
   ```
 
-  `server/env.example` uses `gemini-3.8-live`. If `GEMINI_LIVE_MODEL` is not set, the code uses
-  `models/gemini-3.1-flash-live-preview` (the model used in the demo video). Other voices: Aoede, Charon, Fenrir, Puck.
+  `server/env.example` uses `gemini-3.8-live` (the model used in the demo video). If `GEMINI_LIVE_MODEL` is not set,
+  the code uses `models/gemini-3.1-flash-live-preview`. Other voices: Aoede, Charon, Fenrir, Puck.
+- **Interrupting (barge-in)**: the echo guard is on by default. The microphone is ignored while the assistant
+  speaks, so a loud speaker cannot make her interrupt herself. With headphones there is no echo, so you can add
+  `BARGE_IN=1` to `server/.env` to let the customer interrupt the assistant.
+- **Echo guard time**: after the assistant finishes, the server waits 0.6 seconds by default before it listens
+  to the microphone again. Over Remote Desktop, the sound is played on the remote computer and comes back with a
+  longer delay, so the echo of her last word can be taken as the customer's words. In that case, add
+  `ECHO_GUARD_TAIL_SECS=1.5` to `server/.env`.
 
 ## Further reading
 
@@ -212,9 +240,9 @@ Claude Code (Claude models).
 
 - **Framework**: [Pipecat](https://github.com/pipecat-ai/pipecat) and its [documentation](https://docs.pipecat.ai/)
 - **Documentation**: [Gemini Live API](https://ai.google.dev/gemini-api/docs/live)
-- **Models and services**: Google Gemini Live (`gemini-3.1-flash-live-preview`); [Silero VAD](https://github.com/snakers4/silero-vad) and [Smart Turn](https://github.com/pipecat-ai/smart-turn) for turn detection
+- **Models and services**: Google Gemini Live (`gemini-3.8-live`); [Silero VAD](https://github.com/snakers4/silero-vad) and [Smart Turn](https://github.com/pipecat-ai/smart-turn) for turn detection
 - **Data**: the restaurant, its opening hours, and the sample bookings are made up for this demo
-- **Voices**: the assistant's voice is the Gemini Live voice `Kore`. In the demo video, the customer's voice is synthesized with [edge-tts](https://github.com/rany2/edge-tts) (`zh-TW-YunJheNeural`), and the English narration with [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M)
+- **Voices**: the assistant's voice is the Gemini Live voice `Kore`. In the demo video, the customer's voice is synthesized with [edge-tts](https://github.com/rany2/edge-tts) (`zh-TW-HsiaoChenNeural`), and the English narration with [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M)
 - **Code from others**: the web client was created from the Pipecat CLI template (`pipecat-cli`); `server/bot-concierge.py` starts from a Pipecat example (Copyright Daily, BSD 2-Clause License); the project is adapted from the sibling project `Pipecat-interview-coach`
 
 ## ⚠️ Security notes

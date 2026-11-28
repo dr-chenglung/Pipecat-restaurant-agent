@@ -1,5 +1,6 @@
-"""bot-concierge.py 設定測試:確認動畫已移除、工具呼叫會完整回報給前端。"""
+"""bot-concierge.py 設定測試:確認動畫已移除、工具呼叫會完整回報給前端、回音不會打斷小悅。"""
 
+import asyncio
 import importlib.util
 from pathlib import Path
 
@@ -31,9 +32,61 @@ def test_talking_animation_removed(bot):
     assert not hasattr(bot, "TalkingAnimation")
 
 
-def test_gemini_start_sensitivity_low(bot):
-    # 喇叭的殘留回音不應被當成客人插話
-    from google.genai.types import StartSensitivity
+def test_gemini_server_vad_disabled(bot):
+    # 說話的開始與結束改由 Pipecat 在本機判斷(Silero VAD),
+    # Gemini 伺服器端的偵測會吃掉句子開頭,所以關掉
+    assert bot.build_gemini_vad_params().disabled is True
 
-    vad = bot.build_gemini_vad_params()
-    assert vad.start_sensitivity == StartSensitivity.START_SENSITIVITY_LOW
+
+def test_local_vad_pads_end_of_speech(bot):
+    assert bot.build_vad_analyzer().params.stop_secs == 0.5
+
+
+def test_echo_guard_by_default(bot, monkeypatch):
+    monkeypatch.delenv("BARGE_IN", raising=False)
+    strategies = bot.build_user_mute_strategies()
+    assert len(strategies) == 1
+    assert isinstance(strategies[0], bot.EchoGuardUserMuteStrategy)
+
+
+def test_barge_in_option_disables_echo_guard(bot, monkeypatch):
+    # 戴耳機時沒有回音,可以打開「插話」
+    monkeypatch.setenv("BARGE_IN", "1")
+    assert bot.build_user_mute_strategies() == []
+
+
+def test_echo_guard_mutes_while_bot_speaks_and_briefly_after(bot):
+    from pipecat.frames.frames import (
+        BotStartedSpeakingFrame,
+        BotStoppedSpeakingFrame,
+        InputAudioRawFrame,
+    )
+
+    now = [100.0]
+    guard = bot.EchoGuardUserMuteStrategy(tail_secs=0.6, clock=lambda: now[0])
+    audio = InputAudioRawFrame(audio=bytes(320), sample_rate=16000, num_channels=1)
+
+    async def run():
+        assert await guard.process_frame(audio) is False
+        assert await guard.process_frame(BotStartedSpeakingFrame()) is True
+        assert await guard.process_frame(audio) is True
+        assert await guard.process_frame(BotStoppedSpeakingFrame()) is True
+        now[0] += 0.3
+        assert await guard.process_frame(audio) is True  # 喇叭的回音尾巴
+        now[0] += 0.4
+        assert await guard.process_frame(audio) is False
+
+    asyncio.run(run())
+
+
+def test_echo_guard_tail_from_env(bot, monkeypatch):
+    # 遠端桌面等播放延遲較長的環境,可以把保護時間調長
+    monkeypatch.delenv("BARGE_IN", raising=False)
+    monkeypatch.setenv("ECHO_GUARD_TAIL_SECS", "1.5")
+    assert bot.build_user_mute_strategies()[0].tail_secs == 1.5
+
+
+def test_echo_guard_tail_default(bot, monkeypatch):
+    monkeypatch.delenv("BARGE_IN", raising=False)
+    monkeypatch.delenv("ECHO_GUARD_TAIL_SECS", raising=False)
+    assert bot.build_user_mute_strategies()[0].tail_secs == 0.6

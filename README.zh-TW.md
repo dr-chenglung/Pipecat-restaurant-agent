@@ -10,15 +10,15 @@
 
 ## 展示影片
 
-[![觀看展示影片(3 分 20 秒)](https://img.youtube.com/vi/zbwwdro6uKA/hqdefault.jpg)](https://youtu.be/zbwwdro6uKA)
+[![觀看展示影片(4 分 56 秒)](https://img.youtube.com/vi/ALDh2QUa4hE/hqdefault.jpg)](https://youtu.be/ALDh2QUa4hE)
 
-影片長 3 分 20 秒,分成兩段:前段是一通完整的訂位電話(約 1 分鐘),後段是英文旁白的架構與工具說明。影片中客人的聲音是語音合成(edge-tts)。專案裡也留有一份影片檔:[docs/demo/restaurant-agent-demo.mp4](docs/demo/restaurant-agent-demo.mp4)。
+影片長 4 分 56 秒,分成兩段。前段是一通完整的訂位電話(約 1 分 40 秒):客人訂位之後又把人數改成五位,網頁下方的「AI 工具呼叫紀錄」會即時顯示每一次工具呼叫,最後店員後台出現這筆訂位。後段是英文旁白的說明,包括系統架構、誰在什麼時候說話(回音防護)、五個訂位工具與系統提示詞。影片中客人的聲音是語音合成(edge-tts)。專案裡也留有一份影片檔:[docs/demo/restaurant-agent-demo.mp4](docs/demo/restaurant-agent-demo.mp4)。
 
 ## 系統畫面
 
 ![訂位網頁的完整通話紀錄，以及店員後台的新訂位](docs/images/system-screenshot.png)
 
-上半部是一通實際通話結束後的訂位網頁：從小悅接起電話、客人（「我」）說明需求、覆誦確認，到完成訂位與道別，整段對話都在通話紀錄裡。下半部是店員後台，標示出這通電話用語音建立的第 14 號訂位。客人說的話是由 Gemini 的語音辨識轉成文字，所以可能會以簡體字顯示。
+上半部是一通實際通話結束後的訂位網頁：右邊是通話紀錄，下方是「AI 工具呼叫紀錄」，每一筆都列出語言模型呼叫的工具名稱、模型給的參數，以及程式回傳的結果（圖中最後一筆是把人數改成 5 位的 `update_booking`）。下半部是店員後台，標示出這通電話用語音建立的第 16 號訂位。客人說的話是由 Gemini 的語音辨識轉成文字，所以可能會以簡體字顯示。
 
 ## 要解決的問題與使用對象
 
@@ -70,10 +70,10 @@
 
 | 步驟 | 做什麼 | 使用的模型或服務 |
 |---|---|---|
-| 聽 | 客人的聲音傳到伺服器,系統判斷客人什麼時候開始、什麼時候講完 | WebRTC(SmallWebRTC)、Silero VAD + Smart Turn |
-| 想 | 模型理解客人的需求,需要資料時呼叫訂位工具 | Gemini Live(`gemini-3.1-flash-live-preview`)+ function calling |
+| 聽 | 客人的聲音傳到伺服器,由伺服器在本機判斷客人什麼時候開始、什麼時候講完;小悅說話時不收麥克風的聲音,避免喇叭回音打斷她 | WebRTC(SmallWebRTC)、Silero VAD + Smart Turn |
+| 想 | 模型理解客人的需求,需要資料時呼叫訂位工具 | Gemini Live(`gemini-3.8-live`)+ function calling |
 | 說 | 模型直接說出回答,不需要另外的語音合成 | Gemini Live,聲音 `Kore` |
-| 畫面 | 網頁播放聲音、以文字顯示通話紀錄,並顯示會說話的角色動畫 | Vite 網頁 + Pipecat JS client |
+| 畫面 | 網頁播放聲音、以文字顯示通話紀錄,並即時顯示 AI 工具呼叫紀錄(工具名稱、參數、回傳結果) | Vite 網頁 + Pipecat JS client |
 
 ### 使用的技術與框架
 
@@ -90,6 +90,8 @@
 
 最困難的是確保訂位是**真的、而且正確的**,而不只是一句好聽的回答。語言模型可能沒有存下任何資料,就說「已經幫您訂好了」,也可能把「明天」換算成錯誤的日期。為了避免這些問題,系統提示詞訂了嚴格的規則:一定要呼叫工具、絕對不可以假裝,而且呼叫 `create_booking` 之前要先跟客人覆誦所有資料。伺服器每次通話開始時會把當天日期放進提示詞,讓「明天」「下週五」能換算成正確的日期。最後,`booking_db.py` 會檢查每一個日期、時間和人數;資料有誤時,工具會回傳錯誤訊息,由小悅用口語向客人說明。
 
+另一個難題是**不戴耳機時的回音**。開喇叭講電話,小悅的聲音會從喇叭回到麥克風,被當成客人插話,小悅就一直被自己打斷。調低 Gemini 偵測說話的靈敏度雖然能減少誤判,卻會吃掉客人句子開頭的一兩個字。最後的做法是關掉 Gemini 伺服器端的偵測,改由 Pipecat 在本機用 Silero VAD 判斷說話的開始與結束(開頭的聲音會先存起來再補送,所以不會被切掉),並加上「回音防護」:小悅說話時以及說完後 0.6 秒內,不收麥克風的聲音。代價是客人要等小悅說完才能說話;戴耳機時可以在 `server/.env` 設 `BARGE_IN=1`,恢復插話功能。
+
 ## 成果
 
 - **做得好的地方**:一通完整的訂位電話(查空位、留姓名電話、確認、寫入)大約一分鐘就能完成,新訂位兩秒內就會出現在店員後台。
@@ -98,7 +100,7 @@
   - 客人說的話是 Gemini 的語音辨識轉成的文字,常常是簡體字。
   - 客人如果在句子中間停頓,小悅有時會太早開始回答。
   - 使用預覽版模型時,小悅的聲音偶爾會短暫變低。
-- **接下來想加的功能**:把客人的文字轉成繁體中文(例如用 OpenCC)、測試較新的 `gemini-3.8-live` 模型、接上真正的電話線路(Pipecat 支援 Twilio 等電話傳輸方式),以及幫店員後台加上登入功能。
+- **接下來想加的功能**:把客人的文字轉成繁體中文(例如用 OpenCC)、讓喇叭模式下也能安全地插話(例如伺服器端的回音消除)、接上真正的電話線路(Pipecat 支援 Twilio 等電話傳輸方式),以及幫店員後台加上登入功能。
 
 ## 環境需求
 
@@ -141,9 +143,18 @@
 
 訂位資料層有完整單元測試(容量、滿位、改期、取消釋出容量等):
 
+另外也測試 bot 的設定(工具呼叫完整回報給網頁、本機判斷說話、回音防護):
+
 ```powershell
 cd server
-uv run pytest
+uv run python -m pytest
+```
+
+網頁端整理工具呼叫紀錄的程式也有測試:
+
+```powershell
+cd client
+npm test
 ```
 
 ## 試用劇本建議
@@ -166,7 +177,9 @@ uv run pytest
   GEMINI_LIVE_VOICE=Kore
   ```
 
-  `server/env.example` 預設填的是 `gemini-3.8-live`;沒有設定 `GEMINI_LIVE_MODEL` 時,程式會用 `models/gemini-3.1-flash-live-preview`(展示影片用的就是這個)。聲音可換 Aoede、Charon、Fenrir、Puck。
+  `server/env.example` 預設填的是 `gemini-3.8-live`(展示影片用的就是這個);沒有設定 `GEMINI_LIVE_MODEL` 時,程式會用 `models/gemini-3.1-flash-live-preview`。聲音可換 Aoede、Charon、Fenrir、Puck。
+- **插話(barge-in)**:預設開啟回音防護,小悅說話時不收麥克風的聲音,所以開喇叭也不會被自己打斷。戴耳機時沒有回音問題,可以在 `server/.env` 加上 `BARGE_IN=1`,讓客人可以在小悅說話時直接打斷她。
+- **回音防護的保護時間**:小悅說完後預設再等 0.6 秒才收麥克風的聲音。透過遠端桌面使用時,聲音要先傳到遠端電腦播放再收回來,延遲較長,小悅最後一個字的回音會被當成客人說的話;這時在 `server/.env` 加上 `ECHO_GUARD_TAIL_SECS=1.5`。
 
 ## 延伸教學
 
@@ -180,9 +193,9 @@ Claude Code(Claude 模型)。
 
 - **框架**:[Pipecat](https://github.com/pipecat-ai/pipecat) 與其[官方文件](https://docs.pipecat.ai/)
 - **文件**:[Gemini Live API](https://ai.google.dev/gemini-api/docs/live)
-- **模型與服務**:Google Gemini Live(`gemini-3.1-flash-live-preview`);判斷說話開始與結束用 [Silero VAD](https://github.com/snakers4/silero-vad) 與 [Smart Turn](https://github.com/pipecat-ai/smart-turn)
+- **模型與服務**:Google Gemini Live(`gemini-3.8-live`);判斷說話開始與結束用 [Silero VAD](https://github.com/snakers4/silero-vad) 與 [Smart Turn](https://github.com/pipecat-ai/smart-turn)
 - **資料**:餐廳、營業時間與示範訂位都是為了這個展示虛構的
-- **聲音**:小悅的聲音是 Gemini Live 的 `Kore`。展示影片中,客人的聲音用 [edge-tts](https://github.com/rany2/edge-tts)(`zh-TW-YunJheNeural`)合成,英文旁白用 [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) 合成
+- **聲音**:小悅的聲音是 Gemini Live 的 `Kore`。展示影片中,客人的聲音用 [edge-tts](https://github.com/rany2/edge-tts)(`zh-TW-HsiaoChenNeural`)合成,英文旁白用 [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) 合成
 - **引用他人的程式**:網頁前端由 Pipecat CLI 範本(`pipecat-cli`)產生;`server/bot-concierge.py` 以 Pipecat 範例為基礎(Copyright Daily,BSD 2-Clause 授權);整個專案改編自同層的 `Pipecat-interview-coach`
 
 ## ⚠️ 安全性提醒
