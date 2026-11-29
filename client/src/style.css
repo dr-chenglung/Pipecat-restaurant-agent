@@ -271,16 +271,6 @@ body {
   background-color: transparent;
 }
 
-/* 展示說明橫幅 */
-.demo-banner {
-  padding: 0.5rem 1rem;
-  background-color: #fbbf24;
-  color: #1c1410;
-  font-size: 0.85rem;
-  font-weight: 600;
-  text-align: center;
-}
-
 /* AI 工具呼叫紀錄 */
 .tool-panel {
   height: 300px;

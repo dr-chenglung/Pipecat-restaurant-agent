@@ -22,6 +22,8 @@ The video (4 min 56 s) has two parts. The first part is a full booking call (abo
 books a table and then changes it to five people. The "AI tool call log" at the bottom of the page shows each
 tool call as it happens, and at the end the booking appears in the staff dashboard. The second part is an English
 explanation: the architecture, who talks when (the echo guard), the five booking tools, and the system prompt.
+When the video was made, the echo guard was on by default. Now the customer can interrupt by default, and the echo
+guard is an option (see [Barge-in and echo guard](docs/插話與回音防護.md), in Chinese).
 In the video, the customer's voice is synthesized speech (edge-tts).
 A copy of the video is also in this repository: [docs/demo/restaurant-agent-demo.mp4](docs/demo/restaurant-agent-demo.mp4).
 
@@ -91,7 +93,7 @@ Staff browser  ←HTTP→  admin server (7861, FastAPI /admin + /api/bookings)
 
 | Step | What happens | Model or service |
 |---|---|---|
-| Listen | The customer's voice goes to the server. The server itself finds when the customer starts and stops talking. While the assistant speaks, the microphone is ignored, so echo from the speaker cannot interrupt her | WebRTC (SmallWebRTC), Silero VAD + Smart Turn |
+| Listen | The customer's voice goes to the server. The server itself finds when the customer starts and stops talking. The customer can interrupt the assistant | WebRTC (SmallWebRTC), Silero VAD + Smart Turn |
 | Think | The model understands the request and calls a booking tool when it needs data | Gemini Live (`gemini-3.8-live`) + function calling |
 | Speak | The model speaks the reply directly (no separate text-to-speech) | Gemini Live, voice `Kore` |
 | Screen | The page plays the voice, shows the conversation as text, and shows every tool call live (tool name, arguments, result) | Vite web page + Pipecat JS client |
@@ -120,9 +122,11 @@ Another hard part is **echo without headphones**. With a speaker, the assistant'
 microphone, is taken as the customer talking, and the assistant keeps interrupting herself. Making Gemini's
 speech detection less sensitive reduced this, but it also cut off the first words of the customer's sentences.
 The final solution turns off Gemini's server-side detection. Pipecat finds the start and end of speech on our own
-computer with Silero VAD, and it keeps the audio from just before the speech starts, so no words are lost. An
-"echo guard" ignores the microphone while the assistant speaks and for 0.6 seconds after. The cost: the customer
-must wait until the assistant finishes. With headphones, set `BARGE_IN=1` in `server/.env` to allow interrupting again.
+computer with Silero VAD, and it keeps the audio from just before the speech starts, so no words are lost. The
+browser's echo cancellation removes most of the echo, and the small echo that is left does not pass Silero VAD.
+In our speaker test, the assistant did not interrupt herself, and the customer could interrupt her. Where echo
+cancellation is poor, you can turn on the "echo guard": it ignores the microphone while the assistant speaks and
+for a short time after. The cost: the customer cannot interrupt. See [Barge-in and echo guard](docs/插話與回音防護.md) (in Chinese).
 
 ## Results
 
@@ -134,7 +138,7 @@ must wait until the assistant finishes. With headphones, set `BARGE_IN=1` in `se
   - If the customer pauses in the middle of a sentence, the assistant may start to answer too early.
   - With the preview model, the assistant's voice sometimes became lower for a moment.
 - **What we would add next**: convert the customer's text to Traditional Chinese (for example with OpenCC),
-  allow safe interrupting with a speaker (for example with server-side echo cancellation), connect a real phone line (Pipecat supports Twilio and other telephone
+  connect a real phone line (Pipecat supports Twilio and other telephone
   transports), and add a login to the staff dashboard.
 
 ## Requirements
@@ -182,7 +186,7 @@ To reset the data, stop the services and delete that file.
 
 The booking data layer has unit tests (capacity, full slots, changes, cancellations that free seats, and more):
 
-Other tests check the bot settings (full tool call reports to the page, local turn detection, the echo guard):
+Other tests check the bot settings (full tool call reports to the page, local turn detection, barge-in and the echo guard):
 
 ```powershell
 cd server
@@ -219,13 +223,11 @@ npm test
 
   `server/env.example` uses `gemini-3.8-live` (the model used in the demo video). If `GEMINI_LIVE_MODEL` is not set,
   the code uses `models/gemini-3.1-flash-live-preview`. Other voices: Aoede, Charon, Fenrir, Puck.
-- **Interrupting (barge-in)**: the echo guard is on by default. The microphone is ignored while the assistant
-  speaks, so a loud speaker cannot make her interrupt herself. With headphones there is no echo, so you can add
-  `BARGE_IN=1` to `server/.env` to let the customer interrupt the assistant.
-- **Echo guard time**: after the assistant finishes, the server waits 0.6 seconds by default before it listens
-  to the microphone again. Over Remote Desktop, the sound is played on the remote computer and comes back with a
-  longer delay, so the echo of her last word can be taken as the customer's words. In that case, add
-  `ECHO_GUARD_TAIL_SECS=1.5` to `server/.env`.
+- **Interrupting (barge-in) and the echo guard**: by default, the customer can interrupt the assistant. If the
+  assistant interrupts herself because of echo from a speaker, add `ECHO_GUARD=1` to `server/.env`: the microphone
+  is then ignored while she speaks (the customer cannot interrupt). With the echo guard on over Remote Desktop, also
+  add `ECHO_GUARD_TAIL_SECS=1.5` to make the wait after she finishes longer than the default 0.6 seconds.
+  See [Barge-in and echo guard](docs/插話與回音防護.md) (in Chinese).
 
 ## Further reading
 

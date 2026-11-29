@@ -42,17 +42,18 @@ def test_local_vad_pads_end_of_speech(bot):
     assert bot.build_vad_analyzer().params.stop_secs == 0.5
 
 
-def test_echo_guard_by_default(bot, monkeypatch):
-    monkeypatch.delenv("BARGE_IN", raising=False)
+def test_barge_in_by_default(bot, monkeypatch):
+    # 預設可以插話:瀏覽器的回音消除加上本機的 Silero VAD,開喇叭也不會被自己打斷
+    monkeypatch.delenv("ECHO_GUARD", raising=False)
+    assert bot.build_user_mute_strategies() == []
+
+
+def test_echo_guard_option(bot, monkeypatch):
+    # 回音消除不夠好的環境,可以打開回音防護(小悅說話時不收麥克風的聲音)
+    monkeypatch.setenv("ECHO_GUARD", "1")
     strategies = bot.build_user_mute_strategies()
     assert len(strategies) == 1
     assert isinstance(strategies[0], bot.EchoGuardUserMuteStrategy)
-
-
-def test_barge_in_option_disables_echo_guard(bot, monkeypatch):
-    # 戴耳機時沒有回音,可以打開「插話」
-    monkeypatch.setenv("BARGE_IN", "1")
-    assert bot.build_user_mute_strategies() == []
 
 
 def test_echo_guard_mutes_while_bot_speaks_and_briefly_after(bot):
@@ -81,12 +82,12 @@ def test_echo_guard_mutes_while_bot_speaks_and_briefly_after(bot):
 
 def test_echo_guard_tail_from_env(bot, monkeypatch):
     # 遠端桌面等播放延遲較長的環境,可以把保護時間調長
-    monkeypatch.delenv("BARGE_IN", raising=False)
+    monkeypatch.setenv("ECHO_GUARD", "1")
     monkeypatch.setenv("ECHO_GUARD_TAIL_SECS", "1.5")
     assert bot.build_user_mute_strategies()[0].tail_secs == 1.5
 
 
 def test_echo_guard_tail_default(bot, monkeypatch):
-    monkeypatch.delenv("BARGE_IN", raising=False)
+    monkeypatch.setenv("ECHO_GUARD", "1")
     monkeypatch.delenv("ECHO_GUARD_TAIL_SECS", raising=False)
     assert bot.build_user_mute_strategies()[0].tail_secs == 0.6

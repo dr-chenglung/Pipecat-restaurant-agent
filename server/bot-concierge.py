@@ -178,12 +178,14 @@ def build_vad_analyzer() -> SileroVADAnalyzer:
 
 
 class EchoGuardUserMuteStrategy(BaseUserMuteStrategy):
-    """小悅說話時,以及說完後的一小段時間,不收客人的聲音。
+    """回音防護(選用):小悅說話時,以及說完後的一小段時間,不收客人的聲音。
 
-    開喇叭時,小悅的聲音會從喇叭回到麥克風。瀏覽器的回音消除在音量大時扣不乾淨,
-    殘音會被當成客人插話,讓小悅一直被自己打斷。這段時間的聲音直接丟掉,
-    既不會觸發說話偵測,也不會送給 Gemini。
-    代價是客人不能在小悅說話時插話,要等她說完(訂位專線的回答都很短)。
+    預設不使用。一般情況下,瀏覽器的回音消除會扣掉喇叭傳回麥克風的大部分聲音,
+    剩下的殘音小聲又失真,過不了本機 Silero VAD 的門檻,所以客人可以直接插話。
+    回音消除不夠好的環境(例如沒有回音消除的裝置、喇叭緊貼麥克風),殘音會被當成
+    客人插話,讓小悅一直被自己打斷;這時在 .env 設 ECHO_GUARD=1,這段時間的聲音
+    直接丟掉,既不會觸發說話偵測,也不會送給 Gemini。
+    代價是客人不能在小悅說話時插話,要等她說完。
     tail_secs 涵蓋播放的延遲,避免最後一個字的回音漏進來。透過遠端桌面使用時,
     聲音要先傳到遠端電腦播放再收回來,延遲較長,可以在 .env 設 ECHO_GUARD_TAIL_SECS 調長。
     """
@@ -206,11 +208,12 @@ class EchoGuardUserMuteStrategy(BaseUserMuteStrategy):
 
 
 def build_user_mute_strategies() -> list[BaseUserMuteStrategy]:
-    """預設開啟回音防護;戴耳機時可在 .env 設 BARGE_IN=1,讓客人可以打斷小悅。
+    """預設可以插話(不靜音);在 .env 設 ECHO_GUARD=1 才開啟回音防護。
 
-    保護時間預設 0.6 秒;遠端桌面等播放延遲較長時,在 .env 設 ECHO_GUARD_TAIL_SECS(例如 1.5)。
+    回音防護的保護時間預設 0.6 秒;遠端桌面等播放延遲較長時,
+    在 .env 設 ECHO_GUARD_TAIL_SECS(例如 1.5)。
     """
-    if os.getenv("BARGE_IN") == "1":
+    if os.getenv("ECHO_GUARD") != "1":
         return []
     return [EchoGuardUserMuteStrategy(tail_secs=float(os.getenv("ECHO_GUARD_TAIL_SECS", "0.6")))]
 
